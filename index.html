@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Totem Remote Simulator + sp-simulation-builder</title>
+  <script src="/sim-builder/js/lib/autobahn/autobahn.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #e2e8f0; padding: 16px; }
+    h1 { margin: 0 0 12px; font-size: 20px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge-ok { background: #14532d; color: #86efac; }
+    .badge-warn { background: #7c2d12; color: #fdba74; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 16px; color: #38bdf8; border-bottom: 1px solid #334155; padding-bottom: 8px; }
+    .row { display: grid; grid-template-columns: 140px 1fr; gap: 8px; align-items: center; margin-bottom: 8px; }
+    label { font-size: 13px; color: #94a3b8; }
+    input, select, textarea { width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 13px; }
+    .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    button, a.btn { padding: 8px 12px; border: none; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+    .btn-primary { background: #0284c7; color: #fff; }
+    .btn-primary:hover { background: #0369a1; }
+    .btn-success { background: #16a34a; color: #fff; }
+    .btn-success:hover { background: #15803d; }
+    .btn-warn { background: #d97706; color: #fff; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-secondary { background: #334155; color: #e2e8f0; }
+    .subbox { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #334155; }
+    .logs { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 10px; height: 210px; overflow-y: auto; font-family: Consolas, monospace; font-size: 12px; line-height: 1.45; margin-top: 16px; }
+    .log-line { margin-bottom: 2px; }
+    .muted { color: #64748b; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>
+    Totem Remote Simulator
+    <span id="wsStatus" class="badge badge-warn">WS :8081 — 0 Totem connessi</span>
+    <span id="wampStatus" class="badge badge-warn">WAMP: Disconnesso</span>
+    <a class="btn btn-secondary" href="/sim-builder/index.html" target="_blank">Apri sp-simulation-builder</a>
+  </h1>
+
+  <div class="grid">
+    <!-- PANNELLO 1: WS + ACAM -->
+    <div class="card">
+      <h2>1. Lettore Tessera &amp; ACAM (ws://localhost:8081/ws)</h2>
+
+      <div class="row">
+        <label>Ambiente ACAM</label>
+        <select id="acamPreset" onchange="applyAcamPreset()">
+          <option value="sd">SD (sd-acam-ws.eni.com)</option>
+          <option value="pp">PP / COVA (pp-acam-ws.eni.com)</option>
+          <option value="pr">Prod (acam-ws.eni.com)</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+      <div class="row"><label>Endpoint ACAM</label><input id="acamEndpoint" /></div>
+      <div class="row"><label>Username</label><input id="acamUser" value="SMTSAFETY" /></div>
+      <div class="row"><label>Password</label><input id="acamPass" type="password" /></div>
+      <div class="row"><label>Locaz</label><input id="acamLocaz" value="123456" /></div>
+      <div class="row"><label>CardId / Tessera</label><input id="acamCardId" placeholder="es. 090498386357 o tessera raw" /></div>
+
+      <div class="btns">
+        <button class="btn-primary" onclick="queryAcam(false)">Testa ACAM</button>
+        <button class="btn-success" onclick="queryAcam(true)">Interroga ACAM &amp; Invia al Totem</button>
+      </div>
+
+      <div class="subbox">
+        <div class="muted" style="margin-bottom:8px;">Oppure invia direttamente un profilo mock al Totem (senza ACAM):</div>
+        <div class="row"><label>Hid</label><input id="pHid" value="00328899" /></div>
+        <div class="row"><label>Name</label><input id="pName" value="MARIO" /></div>
+        <div class="row"><label>Surname</label><input id="pSurname" value="ROSSI" /></div>
+        <div class="row"><label>Fiscalcode</label><input id="pCf" value="RSSMRA80A01H501U" /></div>
+        <div class="row"><label>Login</label><input id="pLogin" value="UID0000001" /></div>
+        <div class="row"><label>Socdesc</label><input id="pSoc" value="ENI" /></div>
+        <div class="btns">
+          <button class="btn-success" onclick="sendMockToTotem()">Simula Passata Tessera al Totem</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PANNELLO 2: WAMP / Smart Badge -->
+    <div class="card">
+      <h2>2. Smart Badge &amp; Totem Bus (WAMP / Wormhole)</h2>
+
+      <div class="row">
+        <label>Seleziona Totem</label>
+        <select id="totemCatalog" onchange="applyTotemCatalog()"></select>
+      </div>
+      <div class="row"><label>Login richiesto</label><input id="totemLoginUser" readonly /></div>
+      <div class="row"><label>Cella / Rastrelliera</label><input id="totemCellInfo" readonly /></div>
+
+      <div class="row"><label>WAMP Endpoint</label><input id="wampUrl" value="wss://sd-smartsafety.eni.com:443/wamp.2.json" /></div>
+      <div class="row"><label>Tenant (Realm)</label><input id="wampTenant" value="mantova.eni.com" /></div>
+      <div class="row">
+        <label>Auth Method</label>
+        <select id="wampAuth">
+          <option value="">Nessuna (porta 9000 /wamp.2.json)</option>
+          <option value="ticket">ticket (JWT)</option>
+        </select>
+      </div>
+      <div class="row"><label>Ticket / User</label><input id="wampTicket" placeholder="opzionale se ticket" /></div>
+
+      <div class="btns">
+        <button class="btn-primary" onclick="connectWamp()">Connetti WAMP</button>
+        <button class="btn-secondary" onclick="disconnectWamp()">Disconnetti</button>
+      </div>
+
+      <div class="subbox">
+        <div class="muted" style="margin-bottom:8px;">Simulazione Smart Badge (messaggio dispositivo verso smart-monitor):</div>
+        <div class="row"><label>Badge Ref</label><input id="badgeRef" value="jzp://edv#0815.0000" /></div>
+        <div class="row"><label>Coordinator</label><input id="coordRef" value="jzp://coo#ffffffff00000456.0000" /></div>
+        <div class="row"><label>Topic Device</label><input id="badgeTopic" value="/mantova.eni.com/sp/message/device/00000001" /></div>
+        <div class="btns">
+          <button class="btn-success" onclick="sendBadgeState('pickup')">Togli da Carica (Prelievo)</button>
+          <button class="btn-warn" onclick="sendBadgeState('charge')">Rimetti in Carica</button>
+          <button class="btn-danger" onclick="sendBadgeState('sos')">Invia SOS</button>
+        </div>
+      </div>
+
+      <div class="subbox">
+        <div class="muted" style="margin-bottom:8px;">Risposta simulata monitor_totemassociation (come simulator.js):</div>
+        <div class="row"><label>Monitor ID</label><input id="totemMonId" value="0001" /></div>
+        <div class="row"><label>Totem Ref</label><input id="totemSrc" value="sp:totem:1" /></div>
+        <div class="row"><label>Operator URI</label><input id="totemOp" value="RSSMRA80A01H501U" /></div>
+        <div class="btns">
+          <button class="btn-primary" onclick="sendTotemOutcome('0')">0: Ready</button>
+          <button class="btn-success" onclick="sendTotemOutcome('1')">1: Prelevato OK</button>
+          <button class="btn-warn" onclick="sendTotemOutcome('-3')">-3: Già assegnato</button>
+          <button class="btn-secondary" onclick="sendTotemOutcome('-4')">-4: Non disp.</button>
+          <button class="btn-danger" onclick="sendTotemOutcome('-5')">-5: Non aut.</button>
+          <button class="btn-danger" onclick="sendTotemOutcome('-2')">-2: Timeout</button>
+          <button class="btn-warn" onclick="sendContractorInvertedBugTest()" title="Pubblica su /jz/monitor/snapshot/monitor_totemassociation/<id> uno snapshot con v:1 (più recente) prima di v:0 (più vecchio) per testare il fix contrattisti">Test Bug Contrattista (v:1 prima di v:0)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="logs" id="logBox"></div>
+
+  <script>
+    const TOTEM_CATALOG = [
+      { tenant: "cova.eni.com", id: "0001", user: "adm_smartsafetycova1", uri: "sp:ss:6b7efa01-b8d2-11ed-8240-81f2bbd3fbb3", cell: "UFFICI_MULTIUSI (ce_0142)" },
+      { tenant: "cova.eni.com", id: "0002", user: "adm_smartsafetycova2", uri: "sp:ss:910e7481-b8d2-11ed-8240-81f2bbd3fbb3", cell: "SALA_CONTROLLO_2 (ce_0192)" },
+      { tenant: "cova.eni.com", id: "0003", user: "adm_smartsafetycova3", uri: "sp:ss:a4bd5d71-b8d2-11ed-b157-e554a2893223", cell: "SALA_CONTROLLO_1 (ce_0191)" },
+      { tenant: "cova.eni.com", id: "0004", user: "adm_smartsafetycova4", uri: "sp:ss:281fef21-d0ba-11ee-85f9-e3d50bda73a1", cell: "Area_Ricarica_Contrattisti_2 (ce_0194)" },
+      { tenant: "cova.eni.com", id: "0005", user: "adm_smartsafetycova5", uri: "sp:ss:3e80ffc1-d0ba-11ee-b3e1-a3fdaa504143", cell: "Area_Ricarica_Contrattisti_1 (ce_0193)" },
+      { tenant: "cova.eni.com", id: "0006", user: "adm_smartsafetycova6", uri: "sp:ss:cdeacd91-b934-11ef-82c1-6d6b7a0cad94", cell: "Area_Ricarica_Contrattisti_3 (ce_0195)" },
+      { tenant: "brind.eni.com", id: "0001", user: "adm_brp1crt1_pr", uri: "sp:ss:8770deb1-60e2-11ed-8240-81f2bbd3fbb3", cell: "P1CR_SALA_CONTROLLO (ce_0043)" },
+      { tenant: "brind.eni.com", id: "0002", user: "adm_brp30bt1_pr", uri: "sp:ss:24fd2411-60ff-11ed-b157-e554a2893223", cell: "P30B_Sala_controllo (ce_0110)" },
+      { tenant: "brind.eni.com", id: "0003", user: "adm_brpe12t1_pr", uri: "sp:ss:ce83c5b1-6100-11ed-8240-81f2bbd3fbb3", cell: "PE_1-2_PUNTO_DI_RACCOLTA (ce_0198)" },
+      { tenant: "brind.eni.com", id: "0004", user: "adm_brpntlt1_pr", uri: "sp:ss:43fe6dd1-6102-11ed-b157-e554a2893223", cell: "PONTILE_Sala_Controllo (ce_0241)" },
+      { tenant: "brind.eni.com", id: "0005", user: "adm_brbiolt1_pr", uri: "sp:ss:b79ea611-6102-11ed-b157-e554a2893223", cell: "BIOLOGICO_Sala_Controllo (ce_0301)" },
+      { tenant: "brind.eni.com", id: "0006", user: "adm_brp39t1_pr", uri: "sp:ss:e2ecec01-6102-11ed-8240-81f2bbd3fbb3", cell: "P39_Sala_Controllo (ce_0267)" },
+      { tenant: "brind.eni.com", id: "0007", user: "adm_brgplt1_pr", uri: "sp:ss:19ce73b1-6103-11ed-8240-81f2bbd3fbb3", cell: "GPL_Sala_Controllo_e_Spogliatoi (ce_0287)" },
+      { tenant: "brind.eni.com", id: "0008", user: "adm_brsaut1_pr", uri: "sp:ss:33d051c1-6103-11ed-8240-81f2bbd3fbb3", cell: "SAU_Palazzina_Uffici (ce_0299)" },
+      { tenant: "brind.eni.com", id: "0009", user: "adm_brsmaret1_pr", uri: "sp:ss:8590aa01-6103-11ed-b157-e554a2893223", cell: "SALA_MARE_Sala_Controllo (ce_0360)" },
+      { tenant: "brind.eni.com", id: "0010", user: "adm_brstmst1_pr", uri: "sp:ss:b5e58ef1-6103-11ed-8240-81f2bbd3fbb3", cell: "STMS_Sala_Controllo (ce_0359)" },
+      { tenant: "brind.eni.com", id: "0011", user: "adm_brcp1crt1_pr", uri: "sp:ss:61e92fe0-f258-11ee-8b97-eb6e431830ae", cell: "P1CR_Container_Contrattisti (ce_0400)" },
+      { tenant: "brind.eni.com", id: "0012", user: "adm_brcpe12t1_pr", uri: "sp:ss:02723b81-f26a-11ee-8b97-eb6e431830ae", cell: "PE12_Container_Contrattisti (ce_0401)" },
+      { tenant: "brind.eni.com", id: "0013", user: "adm_brpntlt2_pr", uri: "sp:ss:7c214621-f6ab-11ee-8b97-eb6e431830ae", cell: "PONTILE_Mensa_Spogliatoio_P.fumo (ce_0243)" },
+      { tenant: "ferrera.eni.com", id: "0002", user: "adm_erbtopaldir_pr", uri: "sp:ss:37dc6e21-5678-11ec-bb30-21a802db268f", cell: "Palazzina Uffici" },
+      { tenant: "mantova.eni.com", id: "001", user: "adm_mantopaldir_pr", uri: "sp:ss:fb4d3df1-ee15-11ec-8eea-b1a929a1ec4c", cell: "R02-Ricarica Uffici (R02)" },
+      { tenant: "mantova.eni.com", id: "002", user: "adm_mantosalcon_pr", uri: "sp:ss:c9dd5b61-fd24-11ec-8eea-b1a929a1ec4c", cell: "R01-Ricarica Sala controllo (R01)" },
+      { tenant: "priolo.eni.com", id: "to_001", user: "adm_pretilt1_pr", uri: "sp:ss:19287211-cca3-11ed-b80f-1142edd03cbe", cell: "001_ETI_Sala_Controllo_Etilene (ce_0001)" },
+      { tenant: "priolo.eni.com", id: "to_002", user: "adm_praromt1_pr", uri: "sp:ss:7bb94c61-2eab-11ed-8eea-b1a929a1ec4c", cell: "002_ARO_Sala_Controllo_Aromatici (ce_0202)" },
+      { tenant: "priolo.eni.com", id: "to_003", user: "adm_praromt2_pr", uri: "sp:ss:9a454671-2eab-11ed-a02b-bf2bbc3fd542", cell: "026_ARO_Spogliatoio_Area_CR60 (ce_0226)" },
+      { tenant: "priolo.eni.com", id: "to_004", user: "adm_prsg11t1_pr", uri: "sp:ss:af33db51-2eab-11ed-8eea-b1a929a1ec4c", cell: "002_SG11_Sala_Controllo (ce_0402)" },
+      { tenant: "priolo.eni.com", id: "to_005", user: "adm_prsg14t1_pr", uri: "sp:ss:c7ae5611-2eab-11ed-a02b-bf2bbc3fd542", cell: "002_SG14_Sala_Controllo (ce_0502)" },
+      { tenant: "priolo.eni.com", id: "to_006", user: "adm_prcs6t1_pr", uri: "sp:ss:e43a8881-2eab-11ed-8eea-b1a929a1ec4c", cell: "002_CS6_Sala_Controllo (ce_0602)" },
+      { tenant: "priolo.eni.com", id: "to_007", user: "adm_prm4intot1_pr", uri: "sp:ss:a69896f1-d47a-11ed-b80f-1142edd03cbe", cell: "010_AM4_Sala_Controllo (ce_0610)" },
+      { tenant: "ravenna.eni.com", id: "0001", user: "adm_ravtopaldir_pr", uri: "sp:ss:5533ebc1-cb36-11ea-92ed-472b61af93f3", cell: "Area_perimetrale_Isola_10 / 804_Ricarica_Direzione" },
+      { tenant: "ravenna.eni.com", id: "0002", user: "adm_ravtosalcon_pr", uri: "sp:ss:f1aff101-cbff-11ea-92ed-472b61af93f3", cell: "313_Ricarica_Sala_Controllo (ce_0061)" }
+    ];
+
+    function initTotemCatalog() {
+      const sel = document.getElementById("totemCatalog");
+      TOTEM_CATALOG.forEach((t, idx) => {
+        const opt = document.createElement("option");
+        opt.value = String(idx);
+        opt.textContent = `${t.tenant} | Totem ${t.id} (${t.user}) — ${t.cell}`;
+        sel.appendChild(opt);
+      });
+      applyTotemCatalog();
+    }
+
+    function applyTotemCatalog() {
+      const idx = Number(document.getElementById("totemCatalog").value || 0);
+      const t = TOTEM_CATALOG[idx];
+      if (!t) return;
+      document.getElementById("totemLoginUser").value = t.user;
+      document.getElementById("totemCellInfo").value = t.cell;
+      document.getElementById("wampTenant").value = t.tenant;
+      document.getElementById("badgeTopic").value = `/${t.tenant}/sp/message/device/00000001`;
+      document.getElementById("totemSrc").value = t.uri;
+      document.getElementById("totemMonId").value = t.id;
+    }
+
+    const ACAM_PRESETS = {
+      sd: { url: "https://sd-acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "123456" },
+      pp: { url: "http://pp-acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "29353204" },
+      pr: { url: "https://acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "" }
+    };
+
+    fetch("/local_config.json").then(r => r.ok ? r.json() : null).then(cfg => {
+      if (cfg && cfg.acamPasswords) {
+        Object.keys(cfg.acamPasswords).forEach(k => {
+          if (ACAM_PRESETS[k]) ACAM_PRESETS[k].pass = cfg.acamPasswords[k];
+        });
+        if (typeof applyAcamPreset === "function") applyAcamPreset();
+      }
+    }).catch(() => {});
+
+    let wampConn = null;
+    let wampSession = null;
+
+    function uiLog(src, msg) {
+      const box = document.getElementById("logBox");
+      const ts = new Date().toLocaleTimeString();
+      const div = document.createElement("div");
+      div.className = "log-line";
+      div.textContent = `[${ts}] [${src}] ${msg}`;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function applyAcamPreset() {
+      const key = document.getElementById("acamPreset").value;
+      const p = ACAM_PRESETS[key];
+      if (!p) return;
+      document.getElementById("acamEndpoint").value = p.url;
+      document.getElementById("acamUser").value = p.user;
+      document.getElementById("acamPass").value = p.pass;
+      document.getElementById("acamLocaz").value = p.locaz;
+    }
+    applyAcamPreset();
+    initTotemCatalog();
+
+    async function refreshStatus() {
+      try {
+        const r = await fetch("/api/status");
+        const d = await r.json();
+        const el = document.getElementById("wsStatus");
+        el.textContent = `WS :8081 — ${d.wsClients} Totem connessi`;
+        el.className = "badge " + (d.wsClients > 0 ? "badge-ok" : "badge-warn");
+      } catch {}
+    }
+    setInterval(refreshStatus, 2500);
+    refreshStatus();
+
+    async function queryAcam(sendToTotem) {
+      const payload = {
+        endpoint: document.getElementById("acamEndpoint").value,
+        username: document.getElementById("acamUser").value,
+        password: document.getElementById("acamPass").value,
+        locaz: document.getElementById("acamLocaz").value,
+        cardId: document.getElementById("acamCardId").value,
+        sendToTotem
+      };
+      uiLog("ACAM", `Chiamata a ${payload.endpoint} (CardId=${payload.cardId})...`);
+      const r = await fetch("/api/acam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json();
+      uiLog("ACAM", JSON.stringify(res));
+      if (res.ok && res.response && res.response.DataObject) {
+        const u = res.response.DataObject;
+        document.getElementById("pHid").value = u.Hid || "";
+        document.getElementById("pName").value = u.Name || "";
+        document.getElementById("pSurname").value = u.Surname || "";
+        document.getElementById("pCf").value = u.Fiscalcode || "";
+        document.getElementById("pLogin").value = u.Login || "";
+        document.getElementById("pSoc").value = u.Socdesc || "";
+      }
+    }
+
+    async function sendMockToTotem() {
+      const userprofile = {
+        Hid: document.getElementById("pHid").value,
+        Name: document.getElementById("pName").value,
+        Surname: document.getElementById("pSurname").value,
+        Fiscalcode: document.getElementById("pCf").value,
+        Login: document.getElementById("pLogin").value,
+        Socdesc: document.getElementById("pSoc").value
+      };
+      const r = await fetch("/api/totem/swipe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userprofile })
+      });
+      const res = await r.json();
+      uiLog("TOTEM", `Inviato a ${res.sentTo} client: ${JSON.stringify(userprofile)}`);
+    }
+
+    function setWampBadge(connected) {
+      const el = document.getElementById("wampStatus");
+      el.textContent = connected ? "WAMP: Connesso" : "WAMP: Disconnesso";
+      el.className = "badge " + (connected ? "badge-ok" : "badge-warn");
+    }
+
+    function connectWamp() {
+      disconnectWamp();
+      const url = document.getElementById("wampUrl").value.trim();
+      const realm = document.getElementById("wampTenant").value.trim();
+      const auth = document.getElementById("wampAuth").value;
+      const ticket = document.getElementById("wampTicket").value;
+
+      const opts = { url, realm };
+      if (auth === "ticket") {
+        opts.authmethods = ["ticket"];
+        opts.onchallenge = () => ticket;
+      }
+
+      wampConn = new autobahn.Connection(opts);
+      wampConn.onopen = (session) => {
+        wampSession = session;
+        setWampBadge(true);
+        uiLog("WAMP", `Connesso a ${url} (realm=${realm})`);
+        const subTopic = `/${realm}/sp/monitor/setting/monitor_totemassociation/#`;
+        session.subscribe(subTopic, (args) => {
+          uiLog("WAMP-RX", `${subTopic}: ${JSON.stringify(args)}`);
+        }, { match: "mqtt" }).catch(() => {});
+      };
+      wampConn.onclose = (reason) => {
+        wampSession = null;
+        setWampBadge(false);
+        uiLog("WAMP", `Chiuso: ${reason}`);
+      };
+      wampConn.open();
+    }
+
+    function disconnectWamp() {
+      if (wampConn) {
+        try { wampConn.close(); } catch {}
+        wampConn = null;
+        wampSession = null;
+      }
+      setWampBadge(false);
+    }
+
+    function publishWamp(topic, payloadObj) {
+      if (!wampSession) {
+        uiLog("WAMP", "Errore: connetti prima WAMP!");
+        return;
+      }
+      const str = JSON.stringify(payloadObj);
+      wampSession.publish(topic, [str], {}, { exclude_me: false }).then(
+        () => uiLog("WAMP-TX", `${topic} -> ${str}`),
+        (err) => uiLog("WAMP-ERR", JSON.stringify(err))
+      );
+    }
+
+    function sendBadgeState(mode) {
+      const now = Date.now();
+      const tz = new Date(now).toISOString();
+      const ref = document.getElementById("badgeRef").value.trim();
+      const coord = document.getElementById("coordRef").value.trim();
+      const topic = document.getElementById("badgeTopic").value.trim();
+
+      const measures = [
+        { k: "battery_level", t: now, tz, v: 4.1, u: "V" },
+        { k: "device_temperature", t: now, tz, v: 22.0, u: "℃" },
+        { k: "charging", t: now, tz, v: mode === "charge" ? 1 : 0, u: "" },
+        { k: "coordinator", d: coord, c: "coordinator", t: now, tz, s: ref }
+      ];
+      if (mode === "sos") {
+        measures.push({ k: "button", t: now, tz, v: 1, u: "" });
+      }
+      publishWamp(topic, { t: now, tz, sn: Math.floor(now / 1000) % 10000, ref, type: "blind", cat: "2200", m: measures });
+    }
+
+    function sendTotemOutcome(val) {
+      const now = Date.now();
+      const tz = new Date(now).toISOString();
+      const tenant = document.getElementById("wampTenant").value.trim();
+      const monId = document.getElementById("totemMonId").value.trim();
+      const src = document.getElementById("totemSrc").value.trim();
+      const op = document.getElementById("totemOp").value.trim();
+      const ref = `jzm://monitor_totemassociation#${monId}`;
+      const topic = `/${tenant}/jz/monitor/snapshot/monitor_totemassociation/${monId}`;
+      const badgeUuid = document.getElementById("simBadgeRef")?.value.trim() || "sp:ss:8f6db2b6-a8b6-11ef-82c1-6d6b7a0cad94";
+
+      publishWamp(topic, {
+        ref, dst: ref, src, t: now, tz, type: "monitor_totemassociation",
+        sn: Math.floor(now / 1000) % 10000,
+        m: [{
+          k: "bind",
+          t: now,
+          tz,
+          v: Number(val),
+          s: op,
+          d: badgeUuid,
+          meta: { contractor_operator: op }
+        }]
+      });
+    }
+
+    function sendContractorInvertedBugTest() {
+      const now = Date.now();
+      const prev = now - 5000;
+      const tzNow = new Date(now).toISOString();
+      const tzPrev = new Date(prev).toISOString();
+      const tenant = document.getElementById("wampTenant").value.trim();
+      const monId = document.getElementById("totemMonId").value.trim();
+      const op = document.getElementById("totemOp").value.trim();
+      const ref = `jzm://monitor_totemassociation#${monId}`;
+      const topic = `/${tenant}/jz/monitor/snapshot/monitor_totemassociation/${monId}`;
+      const badgeUuid = "sp:ss:8f6db2b6-a8b6-11ef-82c1-6d6b7a0cad94";
+
+      // Simula esattamente lo snapshot di smart-monitor dove v:1 (BADGE_WITHDRAWN, t più recente)
+      // compare PRIMA di v:0 (BADGE_SELECTED, t più vecchio) nello stesso array m.
+      publishWamp(topic, {
+        t: now,
+        tz: tzNow,
+        ref,
+        type: "monitor_totemassociation",
+        sn: Math.floor(now / 1000) % 10000,
+        m: [
+          {
+            t: now,
+            tz: tzNow,
+            k: "bind",
+            s: "OP0009ABB0SPA000",
+            d: badgeUuid,
+            v: 1,
+            x: "BADGE_WITHDRAWN",
+            meta: { contractor_operator: op }
+          },
+          {
+            t: prev,
+            tz: tzPrev,
+            k: "bind",
+            s: op,
+            d: badgeUuid,
+            v: 0,
+            x: "BADGE_SELECTED",
+            meta: { contractor_operator: op }
+          }
+        ]
+      });
+    }
+  </script>
+</body>
+</html>
