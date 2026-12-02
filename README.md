@@ -17,16 +17,18 @@ Oppure manualmente con Python 3:
 python server.py
 ```
 
-## Configurazione locale opzionale
+## Configurazione password ACAM (fuori da Git)
 
-Per precompilare le password ACAM in locale senza committarle, crea un file `local_config.json` (ignorato da Git):
-
-```json
-{
-  "acamPasswords": {
-    "sd": "...",
-    "pp": "...",
-    "pr": "..."
-  }
-}
-```
+Il simulatore supporta tre modalità (in ordine di priorità):
+1. **Variabili d'ambiente** (`ACAM_PASS_SD`, `ACAM_PASS_PP`, `ACAM_PASS_PR`): lette automaticamente da `server.py` (es. variabili d'ambiente utente di Windows o passate al processo).
+2. **File locale `local_config.json`** (ignorato da Git):
+   ```json
+   {
+     "acamPasswords": {
+       "sd": "...",
+       "pp": "...",
+       "pr": "..."
+     }
+   }
+   ```
+3. **Salvataggio nel browser (`localStorage`)**: inserendo la password nella UI web viene memorizzata localmente nel browser per ogni ambiente (`sd`, `pp`, `pr`, `custom`).

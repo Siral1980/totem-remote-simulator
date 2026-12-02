@@ -57,7 +57,7 @@
       </div>
       <div class="row"><label>Endpoint ACAM</label><input id="acamEndpoint" /></div>
       <div class="row"><label>Username</label><input id="acamUser" value="SMTSAFETY" /></div>
-      <div class="row"><label>Password</label><input id="acamPass" type="password" /></div>
+      <div class="row"><label>Password</label><input id="acamPass" type="password" oninput="saveAcamPass()" /></div>
       <div class="row"><label>Locaz</label><input id="acamLocaz" value="123456" /></div>
       <div class="row"><label>CardId / Tessera</label><input id="acamCardId" placeholder="es. 090498386357 o tessera raw" /></div>
 
@@ -225,13 +225,21 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    function saveAcamPass() {
+      const key = document.getElementById("acamPreset").value;
+      const val = document.getElementById("acamPass").value;
+      try { localStorage.setItem(`acamPass_${key}`, val); } catch (_) {}
+    }
+
     function applyAcamPreset() {
       const key = document.getElementById("acamPreset").value;
       const p = ACAM_PRESETS[key];
       if (!p) return;
       document.getElementById("acamEndpoint").value = p.url;
       document.getElementById("acamUser").value = p.user;
-      document.getElementById("acamPass").value = p.pass;
+      let savedPass = "";
+      try { savedPass = localStorage.getItem(`acamPass_${key}`) || ""; } catch (_) {}
+      document.getElementById("acamPass").value = p.pass || savedPass;
       document.getElementById("acamLocaz").value = p.locaz;
     }
     applyAcamPreset();

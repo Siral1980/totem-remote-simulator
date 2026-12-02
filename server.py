@@ -153,6 +153,22 @@ class GuiHandler(BaseHTTPRequestHandler):
         if path == "/" or path == "/index.html":
             return self._serve_file(BASE_DIR / "index.html")
 
+        if path == "/local_config.json":
+            cfg = {"acamPasswords": {}}
+            local_file = BASE_DIR / "local_config.json"
+            if local_file.exists():
+                try:
+                    data = json.loads(local_file.read_text(encoding="utf-8"))
+                    if isinstance(data.get("acamPasswords"), dict):
+                        cfg["acamPasswords"].update(data["acamPasswords"])
+                except Exception:
+                    pass
+            for env_key, var_name in (("sd", "ACAM_PASS_SD"), ("pp", "ACAM_PASS_PP"), ("pr", "ACAM_PASS_PR")):
+                val = os.environ.get(var_name)
+                if val:
+                    cfg["acamPasswords"][env_key] = val
+            return self._send_json(200, cfg)
+
         if path == "/api/status":
             return self._send_json(
                 200,
