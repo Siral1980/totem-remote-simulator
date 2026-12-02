@@ -163,11 +163,19 @@ class GuiHandler(BaseHTTPRequestHandler):
                         cfg["acamPasswords"].update(data["acamPasswords"])
                 except Exception:
                     pass
-            for env_key, var_name in (("sd", "ACAM_PASS_SD"), ("pp", "ACAM_PASS_PP"), ("pr", "ACAM_PASS_PR")):
+            for env_key, var_name in (("st", "ACAM_PASS_ST"), ("sd", "ACAM_PASS_SD"), ("pp", "ACAM_PASS_PP"), ("pr", "ACAM_PASS_PR")):
                 val = os.environ.get(var_name)
                 if val:
                     cfg["acamPasswords"][env_key] = val
             return self._send_json(200, cfg)
+
+        if path.startswith("/lib/"):
+            rel = path[len("/lib/") :]
+            target = (BASE_DIR / "lib" / rel).resolve()
+            if str(target).startswith(str((BASE_DIR / "lib").resolve())):
+                return self._serve_file(target)
+            self.send_error(403, "Forbidden")
+            return
 
         if path == "/api/status":
             return self._send_json(

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Totem Remote Simulator + sp-simulation-builder</title>
-  <script src="/sim-builder/js/lib/autobahn/autobahn.min.js"></script>
+  <script src="/lib/autobahn.min.js"></script>
   <style>
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { margin: 0; background: #0f172a; color: #e2e8f0; padding: 16px; }
@@ -28,8 +28,16 @@
     .btn-danger { background: #dc2626; color: #fff; }
     .btn-secondary { background: #334155; color: #e2e8f0; }
     .subbox { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #334155; }
-    .logs { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 10px; height: 210px; overflow-y: auto; font-family: Consolas, monospace; font-size: 12px; line-height: 1.45; margin-top: 16px; }
-    .log-line { margin-bottom: 2px; }
+    .logs { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 10px; height: 240px; overflow-y: auto; font-family: Consolas, monospace; font-size: 12.5px; line-height: 1.55; margin-top: 10px; }
+    .log-line { margin-bottom: 4px; padding: 3px 6px; border-radius: 4px; border-left: 3px solid #475569; }
+    .log-ok { border-left-color: #22c55e; background: rgba(22, 163, 74, 0.10); color: #bbf7d0; }
+    .log-info { border-left-color: #38bdf8; background: rgba(56, 189, 248, 0.08); color: #e0f2fe; }
+    .log-rx { border-left-color: #a855f7; background: rgba(168, 85, 247, 0.12); color: #f3e8ff; }
+    .log-warn { border-left-color: #f59e0b; background: rgba(245, 158, 11, 0.10); color: #fef3c7; }
+    .log-err { border-left-color: #ef4444; background: rgba(239, 68, 68, 0.14); color: #fecaca; }
+    .log-toolbar { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; gap: 12px; }
+    .log-toolbar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .log-toolbar input[type="checkbox"] { width: auto; }
     .muted { color: #64748b; font-size: 12px; }
   </style>
 </head>
@@ -49,6 +57,7 @@
       <div class="row">
         <label>Ambiente ACAM</label>
         <select id="acamPreset" onchange="applyAcamPreset()">
+          <option value="st">ST (st-acam-ws.eni.com)</option>
           <option value="sd">SD (sd-acam-ws.eni.com)</option>
           <option value="pp">PP / COVA (pp-acam-ws.eni.com)</option>
           <option value="pr">Prod (acam-ws.eni.com)</option>
@@ -68,14 +77,28 @@
 
       <div class="subbox">
         <div class="muted" style="margin-bottom:8px;">Oppure invia direttamente un profilo mock al Totem (senza ACAM):</div>
-        <div class="row"><label>Hid</label><input id="pHid" value="00328899" /></div>
+        <div class="row"><label>Hid</label><input id="pHid" value="00328899" oninput="syncOperatorUri()" /></div>
         <div class="row"><label>Name</label><input id="pName" value="MARIO" /></div>
         <div class="row"><label>Surname</label><input id="pSurname" value="ROSSI" /></div>
-        <div class="row"><label>Fiscalcode</label><input id="pCf" value="RSSMRA80A01H501U" /></div>
+        <div class="row"><label>Fiscalcode</label><input id="pCf" value="RSSMRA80A01H501U" oninput="syncOperatorUri()" /></div>
         <div class="row"><label>Login</label><input id="pLogin" value="UID0000001" /></div>
-        <div class="row"><label>Socdesc</label><input id="pSoc" value="ENI" /></div>
+        <div class="row">
+          <label>Società (COVA ST)</label>
+          <select id="pSocPreset" onchange="applySocPreset()">
+            <option value="ORION SRL" selected>ORION SRL (Contrattista ST)</option>
+            <option value="RINA CONSULTING SPA">RINA CONSULTING SPA (Contrattista ST)</option>
+            <option value="NICO S.R.L.">NICO S.R.L. (Contrattista ST)</option>
+            <option value="BNG SPA">BNG SPA (Contrattista ST)</option>
+            <option value="SA.GEST. SRL">SA.GEST. SRL (Contrattista ST)</option>
+            <option value="ECOSUD S.R.L.">ECOSUD S.R.L. (Contrattista ST)</option>
+            <option value="ENI">ENI (Non contrattista)</option>
+            <option value="">Custom...</option>
+          </select>
+        </div>
+        <div class="row"><label>Socdesc</label><input id="pSoc" value="ORION SRL" oninput="syncOperatorUri()" /></div>
         <div class="btns">
           <button class="btn-success" onclick="sendMockToTotem()">Simula Passata Tessera al Totem</button>
+          <button class="btn-primary" onclick="runFullTotemFlow()" title="Invia la tessera e dopo 1s invia automaticamente '0: Ready' per non andare in timeout">Passata + Auto Ready (0)</button>
         </div>
       </div>
     </div>
@@ -91,8 +114,18 @@
       <div class="row"><label>Login richiesto</label><input id="totemLoginUser" readonly /></div>
       <div class="row"><label>Cella / Rastrelliera</label><input id="totemCellInfo" readonly /></div>
 
-      <div class="row"><label>WAMP Endpoint</label><input id="wampUrl" value="wss://sd-smartsafety.eni.com:443/wamp.2.json" /></div>
-      <div class="row"><label>Tenant (Realm)</label><input id="wampTenant" value="mantova.eni.com" /></div>
+      <div class="row">
+        <label>Ambiente WAMP</label>
+        <select id="wampPreset" onchange="applyWampPreset()">
+          <option value="st" selected>ST (st-smartsafety.eni.com)</option>
+          <option value="sd">SD (sd-smartsafety.eni.com)</option>
+          <option value="pp">PP (pp-smartsafety.eni.com)</option>
+          <option value="pr">Prod (smartsafety.eni.com)</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+      <div class="row"><label>WAMP Endpoint</label><input id="wampUrl" value="wss://st-smartsafety.eni.com:443/wamp.2.json" /></div>
+      <div class="row"><label>Tenant (Realm)</label><input id="wampTenant" value="cova.eni.com" /></div>
       <div class="row">
         <label>Auth Method</label>
         <select id="wampAuth">
@@ -109,9 +142,9 @@
 
       <div class="subbox">
         <div class="muted" style="margin-bottom:8px;">Simulazione Smart Badge (messaggio dispositivo verso smart-monitor):</div>
-        <div class="row"><label>Badge Ref</label><input id="badgeRef" value="jzp://edv#0815.0000" /></div>
-        <div class="row"><label>Coordinator</label><input id="coordRef" value="jzp://coo#ffffffff00000456.0000" /></div>
-        <div class="row"><label>Topic Device</label><input id="badgeTopic" value="/mantova.eni.com/sp/message/device/00000001" /></div>
+        <div class="row"><label>Badge Ref</label><input id="badgeRef" value="jzp://edv#0ce5.0000" /></div>
+        <div class="row"><label>Coordinator</label><input id="coordRef" value="jzp://coo#ffffffff00000619.0000" /></div>
+        <div class="row"><label>Topic Device</label><input id="badgeTopic" value="/cova.eni.com/sp/message/device/00000001" /></div>
         <div class="btns">
           <button class="btn-success" onclick="sendBadgeState('pickup')">Togli da Carica (Prelievo)</button>
           <button class="btn-warn" onclick="sendBadgeState('charge')">Rimetti in Carica</button>
@@ -121,12 +154,14 @@
 
       <div class="subbox">
         <div class="muted" style="margin-bottom:8px;">Risposta simulata monitor_totemassociation (come simulator.js):</div>
-        <div class="row"><label>Monitor ID</label><input id="totemMonId" value="0001" /></div>
-        <div class="row"><label>Totem Ref</label><input id="totemSrc" value="sp:totem:1" /></div>
+        <div class="row"><label>Monitor ID</label><input id="totemMonId" value="9998" /></div>
+        <div class="row"><label>Totem Ref</label><input id="totemSrc" value="sp:ss:eb9ad9f0-ee64-11f1-949d-d41b811545a4" /></div>
+        <div class="row"><label>Badge UUID</label><input id="simBadgeRef" value="sp:ss:d11c8b21-034c-11ed-a02b-bf2bbc3fd542" /></div>
         <div class="row"><label>Operator URI</label><input id="totemOp" value="RSSMRA80A01H501U" /></div>
         <div class="btns">
-          <button class="btn-primary" onclick="sendTotemOutcome('0')">0: Ready</button>
+          <button class="btn-primary" onclick="sendTotemOutcome('0')">0: Ready (Preleva)</button>
           <button class="btn-success" onclick="sendTotemOutcome('1')">1: Prelevato OK</button>
+          <button class="btn-primary" onclick="sendTotemOutcome('2')">2: Restituito OK</button>
           <button class="btn-warn" onclick="sendTotemOutcome('-3')">-3: Già assegnato</button>
           <button class="btn-secondary" onclick="sendTotemOutcome('-4')">-4: Non disp.</button>
           <button class="btn-danger" onclick="sendTotemOutcome('-5')">-5: Non aut.</button>
@@ -137,10 +172,19 @@
     </div>
   </div>
 
+  <div class="log-toolbar">
+    <strong style="font-size:13px; color:#94a3b8;">Registro Eventi (in tempo reale)</strong>
+    <div style="display:flex; align-items:center; gap:12px;">
+      <label><input type="checkbox" id="showRawJson" /> Mostra dettagli JSON grezzi</label>
+      <button class="btn-secondary" onclick="document.getElementById('logBox').innerHTML=''">Pulisci log</button>
+    </div>
+  </div>
   <div class="logs" id="logBox"></div>
 
   <script>
     const TOTEM_CATALOG = [
+      { tenant: "cova.eni.com", id: "9998", user: "ext2076410", uri: "sp:ss:eb9ad9f0-ee64-11f1-949d-d41b811545a4", cell: "TEST_ST_TOTEM_9998 (Area_Ricarica_Contrattisti_1)" },
+      { tenant: "cova.eni.com", id: "9999", user: "ext2075640", uri: "sp:ss:1169fa11-e213-11f1-bd2a-97e841605ff0", cell: "TEST_ST_TOTEM_9999 (Area_Ricarica_Contrattisti_1)" },
       { tenant: "cova.eni.com", id: "0001", user: "adm_smartsafetycova1", uri: "sp:ss:6b7efa01-b8d2-11ed-8240-81f2bbd3fbb3", cell: "UFFICI_MULTIUSI (ce_0142)" },
       { tenant: "cova.eni.com", id: "0002", user: "adm_smartsafetycova2", uri: "sp:ss:910e7481-b8d2-11ed-8240-81f2bbd3fbb3", cell: "SALA_CONTROLLO_2 (ce_0192)" },
       { tenant: "cova.eni.com", id: "0003", user: "adm_smartsafetycova3", uri: "sp:ss:a4bd5d71-b8d2-11ed-b157-e554a2893223", cell: "SALA_CONTROLLO_1 (ce_0191)" },
@@ -198,10 +242,25 @@
     }
 
     const ACAM_PRESETS = {
+      st: { url: "https://st-acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "29353204" },
       sd: { url: "https://sd-acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "123456" },
       pp: { url: "http://pp-acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "29353204" },
       pr: { url: "https://acam-ws.eni.com/rest-ws/cmd/wsrest/smartsafety", user: "SMTSAFETY", pass: "", locaz: "" }
     };
+
+    const WAMP_PRESETS = {
+      st: "wss://st-smartsafety.eni.com:443/wamp.2.json",
+      sd: "wss://sd-smartsafety.eni.com:443/wamp.2.json",
+      pp: "wss://pp-smartsafety.eni.com:443/wamp.2.json",
+      pr: "wss://smartsafety.eni.com:443/wamp.2.json"
+    };
+
+    function applyWampPreset() {
+      const key = document.getElementById("wampPreset").value;
+      if (WAMP_PRESETS[key]) {
+        document.getElementById("wampUrl").value = WAMP_PRESETS[key];
+      }
+    }
 
     fetch("/local_config.json").then(r => r.ok ? r.json() : null).then(cfg => {
       if (cfg && cfg.acamPasswords) {
@@ -215,12 +274,26 @@
     let wampConn = null;
     let wampSession = null;
 
-    function uiLog(src, msg) {
+    const OUTCOME_LABELS = {
+      "0": "0: READY — Preleva lo Smart Badge (schermata 15s)",
+      "1": "1: PRELEVATO OK — Prelievo confermato!",
+      "2": "2: RESTITUITO OK — Riconsegna badge confermata",
+      "-3": "-3: GIÀ ASSEGNATO — Operatore ha già un badge",
+      "-4": "-4: NON DISPONIBILE — Nessuno Smart Badge libero",
+      "-5": "-5: NON AUTORIZZATO",
+      "-2": "-2: TIMEOUT — Prelievo scaduto"
+    };
+
+    function uiLog(src, msg, level = "info", rawObj = null) {
       const box = document.getElementById("logBox");
       const ts = new Date().toLocaleTimeString();
       const div = document.createElement("div");
-      div.className = "log-line";
-      div.textContent = `[${ts}] [${src}] ${msg}`;
+      div.className = "log-line log-" + level;
+      let text = `${ts} | ${src.padEnd(13)} | ${msg}`;
+      if (rawObj && document.getElementById("showRawJson")?.checked) {
+        text += `  [RAW: ${typeof rawObj === "string" ? rawObj : JSON.stringify(rawObj)}]`;
+      }
+      div.textContent = text;
       box.appendChild(div);
       box.scrollTop = box.scrollHeight;
     }
@@ -229,6 +302,30 @@
       const key = document.getElementById("acamPreset").value;
       const val = document.getElementById("acamPass").value;
       try { localStorage.setItem(`acamPass_${key}`, val); } catch (_) {}
+    }
+
+    function computeContractorUri(hid, soc) {
+      const s = (soc || "").trim();
+      if (!s || s.toUpperCase() === "ENI") {
+        return (document.getElementById("pCf")?.value || "").trim();
+      }
+      const raw = (String(hid || "").substr(-6, 6).padStart(6, "0") + s.split(" ").join("0").substr(-10, 10)).padEnd(16, "0");
+      return raw.replace(/[^a-zA-Z0-9]/g, "0");
+    }
+
+    function syncOperatorUri() {
+      const hid = document.getElementById("pHid")?.value || "";
+      const soc = document.getElementById("pSoc")?.value || "";
+      const uri = computeContractorUri(hid, soc);
+      if (uri) document.getElementById("totemOp").value = uri;
+    }
+
+    function applySocPreset() {
+      const val = document.getElementById("pSocPreset").value;
+      if (val) {
+        document.getElementById("pSoc").value = val;
+        syncOperatorUri();
+      }
     }
 
     function applyAcamPreset() {
@@ -244,6 +341,7 @@
     }
     applyAcamPreset();
     initTotemCatalog();
+    syncOperatorUri();
 
     async function refreshStatus() {
       try {
@@ -266,14 +364,18 @@
         cardId: document.getElementById("acamCardId").value,
         sendToTotem
       };
-      uiLog("ACAM", `Chiamata a ${payload.endpoint} (CardId=${payload.cardId})...`);
+      uiLog("ACAM", `Interrogazione ${payload.endpoint} (CardId=${payload.cardId})...`, "info");
       const r = await fetch("/api/acam", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
       const res = await r.json();
-      uiLog("ACAM", JSON.stringify(res));
+      if (res.ok) {
+        uiLog("ACAM", `Risposta OK (HTTP ${res.status})`, "ok", res);
+      } else {
+        uiLog("ACAM", `Errore HTTP ${res.status}: ${res.error || "fallito"}`, "err", res);
+      }
       if (res.ok && res.response && res.response.DataObject) {
         const u = res.response.DataObject;
         document.getElementById("pHid").value = u.Hid || "";
@@ -282,17 +384,19 @@
         document.getElementById("pCf").value = u.Fiscalcode || "";
         document.getElementById("pLogin").value = u.Login || "";
         document.getElementById("pSoc").value = u.Socdesc || "";
+        syncOperatorUri();
       }
     }
 
     async function sendMockToTotem() {
+      syncOperatorUri();
       const userprofile = {
-        Hid: document.getElementById("pHid").value,
-        Name: document.getElementById("pName").value,
-        Surname: document.getElementById("pSurname").value,
-        Fiscalcode: document.getElementById("pCf").value,
-        Login: document.getElementById("pLogin").value,
-        Socdesc: document.getElementById("pSoc").value
+        Hid: document.getElementById("pHid").value.trim(),
+        Name: document.getElementById("pName").value.trim(),
+        Surname: document.getElementById("pSurname").value.trim(),
+        Fiscalcode: document.getElementById("pCf").value.trim(),
+        Login: document.getElementById("pLogin").value.trim(),
+        Socdesc: document.getElementById("pSoc").value.trim()
       };
       const r = await fetch("/api/totem/swipe", {
         method: "POST",
@@ -300,7 +404,26 @@
         body: JSON.stringify({ userprofile })
       });
       const res = await r.json();
-      uiLog("TOTEM", `Inviato a ${res.sentTo} client: ${JSON.stringify(userprofile)}`);
+      const opUri = document.getElementById("totemOp").value;
+      if (res.sentTo > 0) {
+        uiLog("TESSERA", `Passata tessera di ${userprofile.Name} ${userprofile.Surname} (${userprofile.Socdesc}, Hid=${userprofile.Hid}) -> inviata a ${res.sentTo} Dashboard Totem | Operator URI atteso: ${opUri}`, "info", userprofile);
+      } else {
+        uiLog("TESSERA", `Nessuna Dashboard Totem connessa su ws://localhost:8081/ws! Apri prima il profilo Static Association.`, "warn", userprofile);
+      }
+      return res;
+    }
+
+    async function runFullTotemFlow() {
+      if (!wampSession) {
+        uiLog("TEST AUTO", "Connetto prima WAMP automaticamente...", "warn");
+        connectWamp();
+        await new Promise(r => setTimeout(r, 1200));
+      }
+      const res = await sendMockToTotem();
+      if (res && res.sentTo > 0) {
+        uiLog("TEST AUTO", "Attendo 1.2s che la Dashboard invii la richiesta, poi invio '0: Ready'...", "info");
+        setTimeout(() => sendTotemOutcome("0"), 1200);
+      }
     }
 
     function setWampBadge(connected) {
@@ -322,20 +445,50 @@
         opts.onchallenge = () => ticket;
       }
 
+      uiLog("WAMP", `Connessione in corso a ${url} (tenant: ${realm})...`, "info");
       wampConn = new autobahn.Connection(opts);
       wampConn.onopen = (session) => {
         wampSession = session;
         setWampBadge(true);
-        uiLog("WAMP", `Connesso a ${url} (realm=${realm})`);
-        const subTopic = `/${realm}/sp/monitor/setting/monitor_totemassociation/#`;
-        session.subscribe(subTopic, (args) => {
-          uiLog("WAMP-RX", `${subTopic}: ${JSON.stringify(args)}`);
-        }, { match: "mqtt" }).catch(() => {});
+        uiLog("WAMP", `Connesso a ${url} (tenant: ${realm}) — in ascolto sul bus Totem`, "ok");
+
+        const subSetting = `/${realm}/sp/monitor/setting/monitor_totemassociation/#`;
+        session.subscribe(subSetting, (args) => {
+          let parsed = null;
+          try { parsed = typeof args[0] === "string" ? JSON.parse(args[0]) : args[0]; } catch {}
+          if (parsed && Array.isArray(parsed.m)) {
+            const bindM = parsed.m.find(x => x.k === "bind") || parsed.m[0];
+            const contrM = parsed.m.find(x => x.k === "contractor");
+            const opId = bindM?.s || "";
+            const totId = (parsed.ref || "").split("#")[1] || "";
+            if (opId) document.getElementById("totemOp").value = opId;
+            if (totId) document.getElementById("totemMonId").value = totId;
+            const tipo = contrM?.v === 1 ? `Contrattista (${contrM.x || "?"})` : "Dipendente ENI";
+            uiLog("DA DASHBOARD", `La Dashboard (Totem ${totId}) ha chiesto uno Smart Badge per operatore '${opId}' [${tipo}] -> Operator URI aggiornato automaticamente!`, "rx", parsed);
+          } else {
+            uiLog("DA DASHBOARD", `Ricevuta richiesta setting sul bus Totem`, "rx", args);
+          }
+        }, { match: "mqtt" }).catch((e) => uiLog("WAMP", `Errore sottoscrizione setting: ${JSON.stringify(e)}`, "err"));
+
+        const subSnap = `/${realm}/jz/monitor/snapshot/monitor_totemassociation/#`;
+        session.subscribe(subSnap, (args) => {
+          let parsed = null;
+          try { parsed = typeof args[0] === "string" ? JSON.parse(args[0]) : args[0]; } catch {}
+          if (parsed && Array.isArray(parsed.m) && parsed.m[0]) {
+            const m0 = parsed.m[0];
+            const lbl = OUTCOME_LABELS[String(m0.v)] || `codice v=${m0.v}`;
+            const op = m0.meta?.contractor_operator || m0.s || "?";
+            const totId = (parsed.ref || "").split("#")[1] || "?";
+            uiLog("BROKER ST OK", `Confermato recapito su Totem ${totId} per '${op}' -> ${lbl}`, "ok", parsed);
+          } else {
+            uiLog("BROKER ST OK", `Snapshot recapitato dal broker ST`, "ok", args);
+          }
+        }, { match: "mqtt" }).catch((e) => uiLog("WAMP", `Errore sottoscrizione snapshot: ${JSON.stringify(e)}`, "err"));
       };
       wampConn.onclose = (reason) => {
         wampSession = null;
         setWampBadge(false);
-        uiLog("WAMP", `Chiuso: ${reason}`);
+        uiLog("WAMP", `Connessione chiusa (${reason})`, "warn");
       };
       wampConn.open();
     }
@@ -349,16 +502,26 @@
       setWampBadge(false);
     }
 
-    function publishWamp(topic, payloadObj) {
+    function publishWamp(topic, payloadObj, humanDesc = "") {
       if (!wampSession) {
-        uiLog("WAMP", "Errore: connetti prima WAMP!");
+        uiLog("WAMP", "Errore: clicca prima 'Connetti WAMP' nel Pannello 2!", "err");
         return;
       }
       const str = JSON.stringify(payloadObj);
-      wampSession.publish(topic, [str], {}, { exclude_me: false }).then(
-        () => uiLog("WAMP-TX", `${topic} -> ${str}`),
-        (err) => uiLog("WAMP-ERR", JSON.stringify(err))
-      );
+      const label = humanDesc || `Pubblicato su ${topic}`;
+      try {
+        const res = wampSession.publish(topic, [str], {}, { exclude_me: false, acknowledge: true });
+        if (res && typeof res.then === "function") {
+          res.then(
+            () => uiLog("INVIATO", label, "info", payloadObj),
+            (err) => uiLog("ERRORE WAMP", `${label} -> ${JSON.stringify(err)}`, "err", err)
+          );
+        } else {
+          uiLog("INVIATO", label, "info", payloadObj);
+        }
+      } catch (e) {
+        uiLog("ERRORE WAMP", `${label} -> ${String(e)}`, "err");
+      }
     }
 
     function sendBadgeState(mode) {
@@ -377,7 +540,12 @@
       if (mode === "sos") {
         measures.push({ k: "button", t: now, tz, v: 1, u: "" });
       }
-      publishWamp(topic, { t: now, tz, sn: Math.floor(now / 1000) % 10000, ref, type: "blind", cat: "2200", m: measures });
+      const modeNames = { pickup: "TOLTO DA CARICA (prelievo)", charge: "MESSO IN CARICA", sos: "ALLARME SOS" };
+      publishWamp(
+        topic,
+        { t: now, tz, sn: Math.floor(now / 1000) % 10000, ref, type: "blind", cat: "2200", m: measures },
+        `Smart Badge ${ref} -> ${modeNames[mode] || mode} (su ${coord})`
+      );
     }
 
     function sendTotemOutcome(val) {
@@ -389,21 +557,26 @@
       const op = document.getElementById("totemOp").value.trim();
       const ref = `jzm://monitor_totemassociation#${monId}`;
       const topic = `/${tenant}/jz/monitor/snapshot/monitor_totemassociation/${monId}`;
-      const badgeUuid = document.getElementById("simBadgeRef")?.value.trim() || "sp:ss:8f6db2b6-a8b6-11ef-82c1-6d6b7a0cad94";
+      const badgeUuid = document.getElementById("simBadgeRef")?.value.trim() || "sp:ss:d11c8b21-034c-11ed-a02b-bf2bbc3fd542";
 
+      const xMap = { "0": "BADGE_SELECTED", "1": "BADGE_WITHDRAWN" };
+      const meas = {
+        k: "bind",
+        t: now,
+        tz,
+        v: Number(val),
+        s: op,
+        d: badgeUuid,
+        meta: { contractor_operator: op }
+      };
+      if (xMap[String(val)]) meas.x = xMap[String(val)];
+
+      const desc = `Esito Totem ${monId} per '${op}' -> ${OUTCOME_LABELS[String(val)] || val}`;
       publishWamp(topic, {
         ref, dst: ref, src, t: now, tz, type: "monitor_totemassociation",
         sn: Math.floor(now / 1000) % 10000,
-        m: [{
-          k: "bind",
-          t: now,
-          tz,
-          v: Number(val),
-          s: op,
-          d: badgeUuid,
-          meta: { contractor_operator: op }
-        }]
-      });
+        m: [meas]
+      }, desc);
     }
 
     function sendContractorInvertedBugTest() {
