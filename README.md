@@ -81,7 +81,7 @@ Nel **Pannello 3** di `http://localhost:8090/`, verifica che ciascuno slot punti
 
 | Campo | Slot Totem 1 (COVA 4) | Slot Totem 2 (COVA 5) | Slot Totem 3 (COVA 6) | Note |
 |---|---|---|---|---|
-| **Hid / Matric.** | `100001` | `200001` | `300003` | **Obbligatorio** per far passare il badge |
+| **Hid / Matric.** | `100001` | `200001` | `300003` | **Obbligatorio** per far passare il badge; per i contrattisti va **cambiato a ogni passaggio** (il simulatore ha attiva di default la spunta **`Auto-incrementa Hid (+1) ad ogni invio`**) |
 | **Fiscalcode** | CF valido (es. `RSSMRA80A01H501U`) | CF valido (es. `VRDLGU82B02F205X`) | CF valido (es. `BNCNNA85C43L219Z`) | **Obbligatorio** lasciare un codice fiscale valido |
 | **Socdesc** | *da richiedere* | *da richiedere* | *da richiedere* | **Chiedere a chi di dovere quale codice `Socdesc` usare per la simulazione** |
 | **Nome / Cognome / Login / CardId** | *(può restare vuoto)* | *(può restare vuoto)* | *(può restare vuoto)* | Non necessari per la simulazione mock |

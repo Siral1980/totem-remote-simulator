@@ -210,6 +210,7 @@
       <button class="btn-primary" onclick="sendAllSlotsNow(true)">ACAM &rarr; Tutti e 3 in contemporanea</button>
       <button class="btn-primary" onclick="sendWampToAllSlots('0')">WAMP 0: Ready (tutti e 3)</button>
       <button class="btn-success" onclick="sendWampToAllSlots('1')">WAMP 1: OK (tutti e 3)</button>
+      <label title="Incrementa automaticamente di +1 il campo Hid dopo ogni passata tessera (necessario per i contrattisti)"><input type="checkbox" id="multiAutoIncHid" checked /> Auto-incrementa Hid (+1) ad ogni invio</label>
     </div>
 
     <div class="stress-bar">
@@ -845,15 +846,35 @@
       }
     }
 
+    function incrementSlotHid(i) {
+      const inp = document.getElementById(`slot_${i}_hid`);
+      if (!inp) return;
+      const raw = inp.value.trim();
+      if (/^\d+$/.test(raw)) {
+        const nextVal = String(Number(raw) + 1).padStart(raw.length, "0");
+        inp.value = nextVal;
+        saveMultiSlotsConfig();
+      }
+    }
+
+    function computeSlotOperatorUri(s) {
+      const soc = (s.userprofile.Socdesc || "").trim();
+      const hid = (s.userprofile.Hid || "").trim();
+      if (soc && soc.toUpperCase() !== "ENI" && hid) {
+        return (hid.slice(-6).padStart(6, "0") + soc.split(" ").join("0").slice(-10)).padEnd(16, "0").replace(/[^a-zA-Z0-9]/g, "0");
+      }
+      return s.userprofile.Fiscalcode || s.userprofile.Login || hid;
+    }
+
     async function sendSingleSlot(i, useAcam) {
       const s = getSlotData(i);
       if (!s.targetClientId) {
-        uiLog(`SLOT ${s.slot}`, "Nessun client WS selezionato!");
+        uiLog(`SLOT ${s.slot}`, "Nessun client WS selezionato!", "warn");
         return;
       }
       if (useAcam) {
         if (!s.cardId) {
-          uiLog(`SLOT ${s.slot}`, "Inserisci un CardId ACAM per questo slot!");
+          uiLog(`SLOT ${s.slot}`, "Inserisci un CardId ACAM per questo slot!", "warn");
           return;
         }
         const payload = {
@@ -871,7 +892,7 @@
           body: JSON.stringify(payload)
         });
         const res = await r.json();
-        uiLog(`SLOT ${s.slot} ACAM`, `target=#${s.targetClientId} ok=${res.ok} sentTo=${JSON.stringify(res.sentToIds || [])}`);
+        uiLog(`SLOT ${s.slot} ACAM`, `target=#${s.targetClientId} ok=${res.ok} sentTo=${JSON.stringify(res.sentToIds || [])}`, res.ok ? "ok" : "err", res);
       } else {
         const r = await fetch("/api/totem/swipe", {
           method: "POST",
@@ -879,39 +900,45 @@
           body: JSON.stringify({ userprofile: s.userprofile, targetClientId: s.targetClientId })
         });
         const res = await r.json();
-        uiLog(`SLOT ${s.slot}`, `target=#${s.targetClientId} -> ${s.userprofile.Name} ${s.userprofile.Surname} (sent=${JSON.stringify(res.sentToIds)})`);
+        uiLog(`SLOT ${s.slot}`, `target=#${s.targetClientId} | Hid=${s.userprofile.Hid} Socdesc='${s.userprofile.Socdesc}' -> inviato a ${JSON.stringify(res.sentToIds)}`, res.sentTo > 0 ? "info" : "warn", s.userprofile);
+        if (res.sentTo > 0 && document.getElementById("multiAutoIncHid")?.checked) {
+          incrementSlotHid(i);
+        }
       }
     }
 
-    function sendSlotWamp(i, val) {
-      const s = getSlotData(i);
+    function sendSlotWamp(i, val, overrideSlotData = null) {
+      const s = overrideSlotData || getSlotData(i);
       const now = Date.now();
       const tz = new Date(now).toISOString();
       const tenant = s.catalog.tenant;
       const monId = s.catalog.id;
       const ref = `jzm://monitor_totemassociation#${monId}`;
       const topic = `/${tenant}/jz/monitor/snapshot/monitor_totemassociation/${monId}`;
-      const op = s.userprofile.Fiscalcode || s.userprofile.Login || s.userprofile.Hid;
+      const op = computeSlotOperatorUri(s);
       const badgeUuid = `sp:ss:sim-badge-slot-${s.slot}`;
+      const xMap = { "0": "BADGE_SELECTED", "1": "BADGE_WITHDRAWN" };
+      const meas = {
+        k: "bind", t: now, tz, v: Number(val), s: op, d: badgeUuid,
+        meta: { contractor_operator: op }
+      };
+      if (xMap[String(val)]) meas.x = xMap[String(val)];
       publishWamp(topic, {
         ref, dst: ref, src: s.catalog.uri, t: now, tz, type: "monitor_totemassociation",
         sn: Math.floor(now / 1000) % 10000,
-        m: [{
-          k: "bind", t: now, tz, v: Number(val), s: op, d: badgeUuid,
-          meta: { contractor_operator: op }
-        }]
-      });
+        m: [meas]
+      }, `Slot ${s.slot} (Totem ${monId}) per '${op}' -> v=${val}`);
     }
 
     async function sendAllSlotsNow(useAcam) {
       const staggerMs = Number(document.getElementById("multiStaggerMs").value || 0);
       const activeSlots = [0, 1, 2].map(getSlotData).filter(s => s.enabled && s.targetClientId);
       if (activeSlots.length === 0) {
-        uiLog("BATCH", "Nessuno slot attivo con client WS assegnato!");
-        return;
+        uiLog("BATCH", "Nessuno slot attivo con client WS assegnato!", "warn");
+        return [];
       }
       if (useAcam) {
-        uiLog("BATCH-ACAM", `Lancio ACAM parallelo su ${activeSlots.length} slot (stagger=${staggerMs}ms)...`);
+        uiLog("BATCH-ACAM", `Lancio ACAM parallelo su ${activeSlots.length} slot (stagger=${staggerMs}ms)...`, "info");
         await Promise.all(activeSlots.map((s, idx) => new Promise(resolve => {
           setTimeout(async () => {
             await sendSingleSlot(s.slot - 1, true);
@@ -930,14 +957,23 @@
           body: JSON.stringify({ entries, staggerMs })
         });
         const res = await r.json();
-        uiLog("BATCH", `Inviati ${entries.length} swipe simultanei: ${JSON.stringify(res.results)}`);
+        const hidSummary = activeSlots.map(s => `S${s.slot}:Hid=${s.userprofile.Hid}`).join(", ");
+        uiLog("BATCH", `Inviati ${entries.length} swipe simultanei (${hidSummary})`, "info", res.results);
+        if (document.getElementById("multiAutoIncHid")?.checked) {
+          activeSlots.forEach(s => incrementSlotHid(s.slot - 1));
+        }
       }
+      return activeSlots;
     }
 
-    function sendWampToAllSlots(val) {
+    function sendWampToAllSlots(val, overrideSlots = null) {
+      if (Array.isArray(overrideSlots)) {
+        overrideSlots.forEach(s => sendSlotWamp(s.slot - 1, val, s));
+        return;
+      }
       [0, 1, 2].forEach(i => {
         const s = getSlotData(i);
-        if (s.enabled) sendSlotWamp(i, val);
+        if (s.enabled) sendSlotWamp(i, val, s);
       });
     }
 
@@ -953,7 +989,7 @@
       const st = document.getElementById("stressStatus");
       st.textContent = "Fermato";
       st.className = "badge badge-warn";
-      uiLog("STRESS", "Ciclo estensivo fermato.");
+      uiLog("STRESS", "Ciclo estensivo fermato.", "warn");
     }
 
     function startStressTest() {
@@ -973,18 +1009,18 @@
         if (!stressRunning) return;
         current++;
         st.textContent = `Ciclo ${current}/${totalCycles}`;
-        uiLog("STRESS", `=== Ciclo ${current}/${totalCycles} ===`);
-        await sendAllSlotsNow(useAcam);
-        if (autoWamp && wampSession) {
-          setTimeout(() => { if (stressRunning) sendWampToAllSlots("0"); }, 1000);
-          setTimeout(() => { if (stressRunning) sendWampToAllSlots("1"); }, 4000);
+        uiLog("STRESS", `=== Ciclo ${current}/${totalCycles} ===`, "info");
+        const sentSnapshots = await sendAllSlotsNow(useAcam);
+        if (autoWamp && wampSession && sentSnapshots.length > 0) {
+          setTimeout(() => { if (stressRunning) sendWampToAllSlots("0", sentSnapshots); }, 1000);
+          setTimeout(() => { if (stressRunning) sendWampToAllSlots("1", sentSnapshots); }, 4000);
         }
         if (current >= totalCycles) {
           stressRunning = false;
           document.getElementById("btnStartStress").disabled = false;
           document.getElementById("btnStopStress").disabled = true;
           st.textContent = `Completato (${totalCycles}/${totalCycles})`;
-          uiLog("STRESS", `Test estensivo completato (${totalCycles} cicli).`);
+          uiLog("STRESS", `Test estensivo completato (${totalCycles} cicli).`, "ok");
           return;
         }
         stressTimer = setTimeout(runOneCycle, intervalSec * 1000);
