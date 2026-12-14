@@ -20,4 +20,5 @@ if not defined PY (
 
 start "" "http://localhost:8090/"
 "%PY%" server.py
+pause
 endlocal
