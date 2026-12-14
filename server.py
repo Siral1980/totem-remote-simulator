@@ -21,7 +21,8 @@ SIM_BUILDER_DIR = WORKSPACE_DIR / "code" / "smartplatform" / "sp-simulation-buil
 HTTP_PORT = 8090
 WS_PORT = 8081
 
-CONNECTED_WS_CLIENTS = set()
+CONNECTED_WS_CLIENTS = {}  # client_id -> {"ws": websocket, "label": str, "peer": str, "connectedAt": str}
+NEXT_CLIENT_ID = 1
 WS_LOOP = None
 EVENT_LOGS = []
 
@@ -78,33 +79,64 @@ def call_acam_endpoint(endpoint: str, username: str, password: str, card_id: str
 
 
 async def ws_handler(websocket):
-    CONNECTED_WS_CLIENTS.add(websocket)
+    global NEXT_CLIENT_ID
+    cid = NEXT_CLIENT_ID
+    NEXT_CLIENT_ID += 1
     peer = getattr(websocket, "remote_address", ("?", "?"))
-    add_log("WS:8081", f"Totem connesso da {peer[0]}:{peer[1]} (totale: {len(CONNECTED_WS_CLIENTS)})")
+    peer_str = f"{peer[0]}:{peer[1]}"
+    CONNECTED_WS_CLIENTS[cid] = {
+        "ws": websocket,
+        "label": f"Totem #{cid}",
+        "peer": peer_str,
+        "connectedAt": datetime.now().strftime("%H:%M:%S"),
+    }
+    add_log("WS:8081", f"Totem #{cid} connesso da {peer_str} (totale: {len(CONNECTED_WS_CLIENTS)})")
     try:
         async for message in websocket:
             text = message.decode("utf-8", errors="replace") if isinstance(message, (bytes, bytearray)) else str(message)
             if text.strip() == "ping":
                 await websocket.send(b"ping")
             else:
-                add_log("WS:8081", f"Ricevuto dal Totem: {text[:180]}")
+                add_log("WS:8081", f"Ricevuto da Totem #{cid}: {text[:180]}")
     except websockets.exceptions.ConnectionClosed:
         pass
     finally:
-        CONNECTED_WS_CLIENTS.discard(websocket)
-        add_log("WS:8081", f"Totem disconnesso (totale: {len(CONNECTED_WS_CLIENTS)})")
+        info = CONNECTED_WS_CLIENTS.pop(cid, None)
+        lbl = info["label"] if info else f"Totem #{cid}"
+        add_log("WS:8081", f"{lbl} (#{cid}) disconnesso (totale: {len(CONNECTED_WS_CLIENTS)})")
 
 
-async def broadcast_binary_to_totems(payload_dict: dict) -> int:
+async def send_binary_to_totems(payload_dict: dict, target_client_id=None) -> list:
     data = json.dumps(payload_dict).encode("utf-8")
-    sent = 0
-    for ws in list(CONNECTED_WS_CLIENTS):
+    sent_ids = []
+    if target_client_id is not None and str(target_client_id) not in ("", "all"):
         try:
-            await ws.send(data)
-            sent += 1
+            cid = int(target_client_id)
+        except ValueError:
+            cid = -1
+        items = [(cid, CONNECTED_WS_CLIENTS[cid])] if cid in CONNECTED_WS_CLIENTS else []
+    else:
+        items = list(CONNECTED_WS_CLIENTS.items())
+
+    for cid, info in items:
+        try:
+            await info["ws"].send(data)
+            sent_ids.append(cid)
         except Exception as e:
-            add_log("WS:8081", f"Errore invio a client: {e}")
-    return sent
+            add_log("WS:8081", f"Errore invio a #{cid} ({info['label']}): {e}")
+    return sent_ids
+
+
+async def send_batch_to_totems(entries: list, stagger_ms: int = 0) -> list:
+    results = []
+    for idx, entry in enumerate(entries):
+        if idx > 0 and stagger_ms > 0:
+            await asyncio.sleep(stagger_ms / 1000.0)
+        target_id = entry.get("targetClientId")
+        msg = {"type": "success", "userprofile": entry.get("userprofile", {})}
+        sent_ids = await send_binary_to_totems(msg, target_id)
+        results.append({"slot": entry.get("slot", idx + 1), "targetClientId": target_id, "sentToIds": sent_ids})
+    return results
 
 
 def start_ws_server():
@@ -170,13 +202,18 @@ class GuiHandler(BaseHTTPRequestHandler):
             return self._send_json(200, cfg)
 
         if path == "/api/status":
+            clients_list = [
+                {"id": cid, "label": info["label"], "peer": info["peer"], "connectedAt": info["connectedAt"]}
+                for cid, info in sorted(CONNECTED_WS_CLIENTS.items())
+            ]
             return self._send_json(
                 200,
                 {
                     "wsClients": len(CONNECTED_WS_CLIENTS),
+                    "clients": clients_list,
                     "wsUrl": f"ws://localhost:{WS_PORT}/ws",
                     "simBuilderAvailable": SIM_BUILDER_DIR.exists(),
-                    "logs": EVENT_LOGS[-50:],
+                    "logs": EVENT_LOGS[-80:],
                 },
             )
 
@@ -200,15 +237,39 @@ class GuiHandler(BaseHTTPRequestHandler):
         except Exception:
             return self._send_json(400, {"ok": False, "error": "Invalid JSON"})
 
+        if self.path == "/api/clients/label":
+            try:
+                cid = int(body.get("clientId"))
+            except (TypeError, ValueError):
+                return self._send_json(400, {"ok": False, "error": "clientId non valido"})
+            label = str(body.get("label", "")).strip() or f"Totem #{cid}"
+            if cid not in CONNECTED_WS_CLIENTS:
+                return self._send_json(404, {"ok": False, "error": f"Totem #{cid} non connesso"})
+            CONNECTED_WS_CLIENTS[cid]["label"] = label
+            add_log("WS:8081", f"Etichetta client #{cid} aggiornata -> '{label}'")
+            return self._send_json(200, {"ok": True, "clientId": cid, "label": label})
+
         if self.path == "/api/totem/swipe":
             profile = body.get("userprofile", {})
+            target_id = body.get("targetClientId")
             msg = {"type": "success", "userprofile": profile}
             if WS_LOOP is None:
                 return self._send_json(500, {"ok": False, "error": "WebSocket loop not ready"})
-            fut = asyncio.run_coroutine_threadsafe(broadcast_binary_to_totems(msg), WS_LOOP)
-            sent = fut.result(timeout=5)
-            add_log("TOTEM", f"Inviato profilo '{profile.get('Name', '')} {profile.get('Surname', '')}' (CF: {profile.get('Fiscalcode', '')}) a {sent} client")
-            return self._send_json(200, {"ok": True, "sentTo": sent, "payload": msg})
+            fut = asyncio.run_coroutine_threadsafe(send_binary_to_totems(msg, target_id), WS_LOOP)
+            sent_ids = fut.result(timeout=5)
+            target_desc = f"#{target_id}" if target_id not in (None, "", "all") else "TUTTI"
+            add_log("TOTEM", f"Inviato profilo '{profile.get('Name', '')} {profile.get('Surname', '')}' (CF: {profile.get('Fiscalcode', '')}) a {target_desc} -> client {sent_ids}")
+            return self._send_json(200, {"ok": True, "sentTo": len(sent_ids), "sentToIds": sent_ids, "payload": msg})
+
+        if self.path == "/api/totem/batch":
+            entries = body.get("entries", [])
+            stagger_ms = int(body.get("staggerMs", 0) or 0)
+            if WS_LOOP is None:
+                return self._send_json(500, {"ok": False, "error": "WebSocket loop not ready"})
+            fut = asyncio.run_coroutine_threadsafe(send_batch_to_totems(entries, stagger_ms), WS_LOOP)
+            results = fut.result(timeout=30)
+            add_log("BATCH", f"Inviati {len(entries)} swipe (stagger={stagger_ms}ms) -> {results}")
+            return self._send_json(200, {"ok": True, "results": results})
 
         if self.path == "/api/acam":
             endpoint = body.get("endpoint", "").strip()
@@ -217,6 +278,7 @@ class GuiHandler(BaseHTTPRequestHandler):
             card_id = body.get("cardId", "").strip()
             locaz = body.get("locaz", "").strip()
             auto_send = bool(body.get("sendToTotem", False))
+            target_id = body.get("targetClientId")
 
             if not endpoint or not card_id:
                 return self._send_json(400, {"ok": False, "error": "Endpoint e CardId obbligatori"})
@@ -228,10 +290,11 @@ class GuiHandler(BaseHTTPRequestHandler):
                 acam_resp = res.get("response", {})
                 if acam_resp.get("Result") == 200 and acam_resp.get("DataObject"):
                     msg = {"type": "success", "userprofile": acam_resp["DataObject"]}
-                    fut = asyncio.run_coroutine_threadsafe(broadcast_binary_to_totems(msg), WS_LOOP)
-                    sent = fut.result(timeout=5)
-                    res["sentTo"] = sent
-                    add_log("TOTEM", f"Profilo ACAM inoltrato a {sent} client Totem")
+                    fut = asyncio.run_coroutine_threadsafe(send_binary_to_totems(msg, target_id), WS_LOOP)
+                    sent_ids = fut.result(timeout=5)
+                    res["sentTo"] = len(sent_ids)
+                    res["sentToIds"] = sent_ids
+                    add_log("TOTEM", f"Profilo ACAM inoltrato a client {sent_ids}")
 
             return self._send_json(200, res)
 

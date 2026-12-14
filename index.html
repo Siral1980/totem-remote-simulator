@@ -31,6 +31,20 @@
     .logs { background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 10px; height: 210px; overflow-y: auto; font-family: Consolas, monospace; font-size: 12px; line-height: 1.45; margin-top: 16px; }
     .log-line { margin-bottom: 2px; }
     .muted { color: #64748b; font-size: 12px; }
+    .clients-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 8px 12px; }
+    .client-chip { display: inline-flex; align-items: center; gap: 6px; background: #0f172a; border: 1px solid #38bdf8; border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+    .client-chip input { width: 120px; padding: 3px 6px; font-size: 12px; }
+    .multi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-top: 12px; }
+    .slot-card { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; }
+    .slot-card h3 { margin: 0 0 8px; font-size: 14px; color: #7dd3fc; display: flex; justify-content: space-between; align-items: center; }
+    .slot-row { display: grid; grid-template-columns: 95px 1fr; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .slot-row label { font-size: 12px; }
+    .slot-row input, .slot-row select { padding: 5px 8px; font-size: 12px; }
+    .btn-sm { padding: 5px 8px; font-size: 12px; }
+    .stress-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+    .stress-bar input[type="number"] { width: 76px; padding: 5px 8px; }
+    .stress-bar label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #cbd5e1; }
+    .stress-bar input[type="checkbox"] { width: auto; }
   </style>
 </head>
 <body>
@@ -41,11 +55,21 @@
     <a class="btn btn-secondary" href="/sim-builder/index.html" target="_blank">Apri sp-simulation-builder</a>
   </h1>
 
+  <div class="clients-bar" id="clientsBar">
+    <span class="muted">Totem WS connessi: nessuno (apri le finestre Totem con <code>open_3_totems.bat</code>)</span>
+  </div>
+
   <div class="grid">
     <!-- PANNELLO 1: WS + ACAM -->
     <div class="card">
       <h2>1. Lettore Tessera &amp; ACAM (ws://localhost:8081/ws)</h2>
 
+      <div class="row">
+        <label>Destinatario Totem</label>
+        <select id="singleTargetClient">
+          <option value="all">Tutti i Totem connessi (Broadcast)</option>
+        </select>
+      </div>
       <div class="row">
         <label>Ambiente ACAM</label>
         <select id="acamPreset" onchange="applyAcamPreset()">
@@ -134,6 +158,34 @@
           <button class="btn-warn" onclick="sendContractorInvertedBugTest()" title="Pubblica su /jz/monitor/snapshot/monitor_totemassociation/<id> uno snapshot con v:1 (più recente) prima di v:0 (più vecchio) per testare il fix contrattisti">Test Bug Contrattista (v:1 prima di v:0)</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- PANNELLO 3: MULTI-TOTEM (3 TOTEM IN CONTEMPORANEA) -->
+  <div class="card" style="margin-top: 16px;">
+    <h2>3. Test Estensivo Multi-Totem (3 Totem in contemporanea)</h2>
+    <div class="muted">
+      Apri 3 profili browser isolati con <code>open_3_totems.bat</code>, logga 3 account Totem diversi, associa ciascun client WS (<code>#1</code>, <code>#2</code>, <code>#3</code>) al suo slot e lancia gli swipe singoli, simultanei o a ciclo ripetuto.
+    </div>
+
+    <div class="multi-grid" id="multiSlotsContainer"></div>
+
+    <div class="stress-bar">
+      <button class="btn-success" onclick="sendAllSlotsNow(false)">Passa tutte e 3 le tessere IN CONTEMPORANEA</button>
+      <button class="btn-primary" onclick="sendAllSlotsNow(true)">ACAM &rarr; Tutti e 3 in contemporanea</button>
+      <button class="btn-primary" onclick="sendWampToAllSlots('0')">WAMP 0: Ready (tutti e 3)</button>
+      <button class="btn-success" onclick="sendWampToAllSlots('1')">WAMP 1: OK (tutti e 3)</button>
+    </div>
+
+    <div class="stress-bar">
+      <label>Stagger tra totem (ms): <input type="number" id="multiStaggerMs" value="0" min="0" step="50" /></label>
+      <label>Cicli: <input type="number" id="stressCycles" value="10" min="1" max="500" /></label>
+      <label>Intervallo cicli (s): <input type="number" id="stressIntervalSec" value="15" min="2" max="300" /></label>
+      <label><input type="checkbox" id="stressUseAcam" /> Usa ACAM</label>
+      <label><input type="checkbox" id="stressAutoWamp" /> Auto-risposta WAMP (0:Ready +1s &rarr; 1:OK +4s)</label>
+      <button class="btn-warn" id="btnStartStress" onclick="startStressTest()">Avvia Ciclo Estensivo</button>
+      <button class="btn-danger" id="btnStopStress" onclick="stopStressTest()" disabled>Stop</button>
+      <span id="stressStatus" class="badge badge-secondary">Inattivo</span>
     </div>
   </div>
 
@@ -245,6 +297,76 @@
     applyAcamPreset();
     initTotemCatalog();
 
+    let currentWsClients = [];
+    let lastClientSignature = "";
+
+    async function saveClientLabel(clientId, label) {
+      await fetch("/api/clients/label", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, label })
+      });
+      refreshStatus();
+    }
+
+    function populateClientSelect(sel, includeAll, defaultIndex) {
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = "";
+      if (includeAll) {
+        const optAll = document.createElement("option");
+        optAll.value = "all";
+        optAll.textContent = "Tutti i Totem connessi (Broadcast)";
+        sel.appendChild(optAll);
+      } else {
+        const optNone = document.createElement("option");
+        optNone.value = "";
+        optNone.textContent = "-- Seleziona Totem WS --";
+        sel.appendChild(optNone);
+      }
+      currentWsClients.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = String(c.id);
+        opt.textContent = `#${c.id} — ${c.label} (${c.connectedAt})`;
+        sel.appendChild(opt);
+      });
+      if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+        sel.value = prev;
+      } else if (!includeAll && defaultIndex !== undefined && currentWsClients[defaultIndex]) {
+        sel.value = String(currentWsClients[defaultIndex].id);
+      }
+    }
+
+    function renderClientsUI(clients) {
+      currentWsClients = clients || [];
+      const sig = JSON.stringify(currentWsClients.map(c => `${c.id}:${c.label}`));
+      if (sig === lastClientSignature) return;
+      lastClientSignature = sig;
+
+      const bar = document.getElementById("clientsBar");
+      if (currentWsClients.length === 0) {
+        bar.innerHTML = '<span class="muted">Totem WS connessi: nessuno (apri le finestre Totem con <code>open_3_totems.bat</code>)</span>';
+      } else {
+        bar.innerHTML = '<span class="muted" style="margin-right:4px;">Totem connessi:</span>';
+        currentWsClients.forEach((c) => {
+          const chip = document.createElement("div");
+          chip.className = "client-chip";
+          chip.innerHTML = `<strong>#${c.id}</strong> <span class="muted">${c.connectedAt}</span>`;
+          const inp = document.createElement("input");
+          inp.value = c.label;
+          inp.title = "Rinomina questo Totem (Premi Invio o clicca fuori)";
+          inp.onchange = () => saveClientLabel(c.id, inp.value);
+          chip.appendChild(inp);
+          bar.appendChild(chip);
+        });
+      }
+
+      populateClientSelect(document.getElementById("singleTargetClient"), true);
+      for (let i = 0; i < 3; i++) {
+        populateClientSelect(document.getElementById(`slot_${i}_client`), false, i);
+      }
+    }
+
     async function refreshStatus() {
       try {
         const r = await fetch("/api/status");
@@ -252,6 +374,7 @@
         const el = document.getElementById("wsStatus");
         el.textContent = `WS :8081 — ${d.wsClients} Totem connessi`;
         el.className = "badge " + (d.wsClients > 0 ? "badge-ok" : "badge-warn");
+        renderClientsUI(d.clients || []);
       } catch {}
     }
     setInterval(refreshStatus, 2500);
@@ -264,9 +387,10 @@
         password: document.getElementById("acamPass").value,
         locaz: document.getElementById("acamLocaz").value,
         cardId: document.getElementById("acamCardId").value,
-        sendToTotem
+        sendToTotem,
+        targetClientId: document.getElementById("singleTargetClient").value
       };
-      uiLog("ACAM", `Chiamata a ${payload.endpoint} (CardId=${payload.cardId})...`);
+      uiLog("ACAM", `Chiamata a ${payload.endpoint} (CardId=${payload.cardId}, target=${payload.targetClientId})...`);
       const r = await fetch("/api/acam", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -294,13 +418,14 @@
         Login: document.getElementById("pLogin").value,
         Socdesc: document.getElementById("pSoc").value
       };
+      const targetClientId = document.getElementById("singleTargetClient").value;
       const r = await fetch("/api/totem/swipe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userprofile })
+        body: JSON.stringify({ userprofile, targetClientId })
       });
       const res = await r.json();
-      uiLog("TOTEM", `Inviato a ${res.sentTo} client: ${JSON.stringify(userprofile)}`);
+      uiLog("TOTEM", `Inviato a target=${targetClientId} (${res.sentTo} client: ${JSON.stringify(res.sentToIds)}): ${JSON.stringify(userprofile)}`);
     }
 
     function setWampBadge(connected) {
@@ -450,6 +575,251 @@
         ]
       });
     }
+
+    // === MULTI-TOTEM (3 SLOT CONCORRENTI + CICLO ESTENSIVO) ===
+    const DEFAULT_MULTI_SLOTS = [
+      { enabled: true, catalogIdx: 3, cardId: "", hid: "100001", name: "", surname: "", cf: "RSSMRA80A01H501U", login: "", soc: "" },
+      { enabled: true, catalogIdx: 4, cardId: "", hid: "200001", name: "", surname: "", cf: "VRDLGU82B02F205X", login: "", soc: "" },
+      { enabled: true, catalogIdx: 5, cardId: "", hid: "300003", name: "", surname: "", cf: "BNCNNA85C43L219Z", login: "", soc: "" }
+    ];
+
+    function loadMultiSlotsConfig() {
+      try {
+        const raw = localStorage.getItem("totemMultiSlots_v2");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length === 3) return parsed;
+        }
+      } catch (_) {}
+      return DEFAULT_MULTI_SLOTS;
+    }
+
+    function saveMultiSlotsConfig() {
+      const arr = [0, 1, 2].map(i => ({
+        enabled: document.getElementById(`slot_${i}_enabled`)?.checked ?? true,
+        catalogIdx: Number(document.getElementById(`slot_${i}_catalog`)?.value ?? DEFAULT_MULTI_SLOTS[i].catalogIdx),
+        cardId: document.getElementById(`slot_${i}_cardId`)?.value ?? "",
+        hid: document.getElementById(`slot_${i}_hid`)?.value ?? "",
+        name: document.getElementById(`slot_${i}_name`)?.value ?? "",
+        surname: document.getElementById(`slot_${i}_surname`)?.value ?? "",
+        cf: document.getElementById(`slot_${i}_cf`)?.value ?? "",
+        login: document.getElementById(`slot_${i}_login`)?.value ?? "",
+        soc: document.getElementById(`slot_${i}_soc`)?.value ?? ""
+      }));
+      try { localStorage.setItem("totemMultiSlots_v2", JSON.stringify(arr)); } catch (_) {}
+    }
+
+    function getSlotData(i) {
+      const catIdx = Number(document.getElementById(`slot_${i}_catalog`)?.value ?? 0);
+      const cat = TOTEM_CATALOG[catIdx] || TOTEM_CATALOG[0];
+      return {
+        slot: i + 1,
+        enabled: document.getElementById(`slot_${i}_enabled`).checked,
+        targetClientId: document.getElementById(`slot_${i}_client`).value,
+        catalog: cat,
+        cardId: document.getElementById(`slot_${i}_cardId`).value.trim(),
+        userprofile: {
+          Hid: document.getElementById(`slot_${i}_hid`).value.trim(),
+          Name: document.getElementById(`slot_${i}_name`).value.trim(),
+          Surname: document.getElementById(`slot_${i}_surname`).value.trim(),
+          Fiscalcode: document.getElementById(`slot_${i}_cf`).value.trim(),
+          Login: document.getElementById(`slot_${i}_login`).value.trim(),
+          Socdesc: document.getElementById(`slot_${i}_soc`).value.trim()
+        }
+      };
+    }
+
+    function initMultiSlots() {
+      const container = document.getElementById("multiSlotsContainer");
+      const saved = loadMultiSlotsConfig();
+      container.innerHTML = "";
+      for (let i = 0; i < 3; i++) {
+        const s = saved[i] || DEFAULT_MULTI_SLOTS[i];
+        const card = document.createElement("div");
+        card.className = "slot-card";
+        const catOptions = TOTEM_CATALOG.map((t, idx) =>
+          `<option value="${idx}" ${idx === s.catalogIdx ? "selected" : ""}>${t.tenant} | ${t.id} (${t.user})</option>`
+        ).join("");
+        card.innerHTML = `
+          <h3>
+            <span>Slot Totem ${i + 1}</span>
+            <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;">
+              <input type="checkbox" id="slot_${i}_enabled" ${s.enabled ? "checked" : ""} onchange="saveMultiSlotsConfig()" style="width:auto;" /> Attivo
+            </label>
+          </h3>
+          <div class="slot-row"><label>Client WS</label><select id="slot_${i}_client"></select></div>
+          <div class="slot-row"><label>Totem / ID</label><select id="slot_${i}_catalog" onchange="saveMultiSlotsConfig()">${catOptions}</select></div>
+          <div class="slot-row"><label>CardId ACAM</label><input id="slot_${i}_cardId" value="${s.cardId || ""}" placeholder="opzionale se ACAM" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="slot-row"><label>Hid / Matric.</label><input id="slot_${i}_hid" value="${s.hid}" placeholder="obbligatorio (es. 100001)" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="slot-row"><label>Nome</label><input id="slot_${i}_name" value="${s.name}" placeholder="opzionale" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="slot-row"><label>Cognome</label><input id="slot_${i}_surname" value="${s.surname}" placeholder="opzionale" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="slot-row"><label>Fiscalcode</label><input id="slot_${i}_cf" value="${s.cf}" placeholder="CF valido" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="slot-row"><label>Login</label><input id="slot_${i}_login" value="${s.login}" placeholder="opzionale" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="slot-row"><label>Socdesc</label><input id="slot_${i}_soc" value="${s.soc}" placeholder="chiedere codice Socdesc al referente" oninput="saveMultiSlotsConfig()" /></div>
+          <div class="btns">
+            <button class="btn-success btn-sm" onclick="sendSingleSlot(${i}, false)">Passa Tessera</button>
+            <button class="btn-primary btn-sm" onclick="sendSingleSlot(${i}, true)">ACAM &rarr; Totem</button>
+            <button class="btn-secondary btn-sm" onclick="sendSlotWamp(${i}, '0')">0:Ready</button>
+            <button class="btn-secondary btn-sm" onclick="sendSlotWamp(${i}, '1')">1:OK</button>
+            <button class="btn-secondary btn-sm" onclick="sendSlotWamp(${i}, '-3')">-3</button>
+            <button class="btn-secondary btn-sm" onclick="sendSlotWamp(${i}, '-2')">-2</button>
+          </div>
+        `;
+        container.appendChild(card);
+      }
+      for (let i = 0; i < 3; i++) {
+        populateClientSelect(document.getElementById(`slot_${i}_client`), false, i);
+      }
+    }
+
+    async function sendSingleSlot(i, useAcam) {
+      const s = getSlotData(i);
+      if (!s.targetClientId) {
+        uiLog(`SLOT ${s.slot}`, "Nessun client WS selezionato!");
+        return;
+      }
+      if (useAcam) {
+        if (!s.cardId) {
+          uiLog(`SLOT ${s.slot}`, "Inserisci un CardId ACAM per questo slot!");
+          return;
+        }
+        const payload = {
+          endpoint: document.getElementById("acamEndpoint").value,
+          username: document.getElementById("acamUser").value,
+          password: document.getElementById("acamPass").value,
+          locaz: document.getElementById("acamLocaz").value,
+          cardId: s.cardId,
+          sendToTotem: true,
+          targetClientId: s.targetClientId
+        };
+        const r = await fetch("/api/acam", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const res = await r.json();
+        uiLog(`SLOT ${s.slot} ACAM`, `target=#${s.targetClientId} ok=${res.ok} sentTo=${JSON.stringify(res.sentToIds || [])}`);
+      } else {
+        const r = await fetch("/api/totem/swipe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userprofile: s.userprofile, targetClientId: s.targetClientId })
+        });
+        const res = await r.json();
+        uiLog(`SLOT ${s.slot}`, `target=#${s.targetClientId} -> ${s.userprofile.Name} ${s.userprofile.Surname} (sent=${JSON.stringify(res.sentToIds)})`);
+      }
+    }
+
+    function sendSlotWamp(i, val) {
+      const s = getSlotData(i);
+      const now = Date.now();
+      const tz = new Date(now).toISOString();
+      const tenant = s.catalog.tenant;
+      const monId = s.catalog.id;
+      const ref = `jzm://monitor_totemassociation#${monId}`;
+      const topic = `/${tenant}/jz/monitor/snapshot/monitor_totemassociation/${monId}`;
+      const op = s.userprofile.Fiscalcode || s.userprofile.Login || s.userprofile.Hid;
+      const badgeUuid = `sp:ss:sim-badge-slot-${s.slot}`;
+      publishWamp(topic, {
+        ref, dst: ref, src: s.catalog.uri, t: now, tz, type: "monitor_totemassociation",
+        sn: Math.floor(now / 1000) % 10000,
+        m: [{
+          k: "bind", t: now, tz, v: Number(val), s: op, d: badgeUuid,
+          meta: { contractor_operator: op }
+        }]
+      });
+    }
+
+    async function sendAllSlotsNow(useAcam) {
+      const staggerMs = Number(document.getElementById("multiStaggerMs").value || 0);
+      const activeSlots = [0, 1, 2].map(getSlotData).filter(s => s.enabled && s.targetClientId);
+      if (activeSlots.length === 0) {
+        uiLog("BATCH", "Nessuno slot attivo con client WS assegnato!");
+        return;
+      }
+      if (useAcam) {
+        uiLog("BATCH-ACAM", `Lancio ACAM parallelo su ${activeSlots.length} slot (stagger=${staggerMs}ms)...`);
+        await Promise.all(activeSlots.map((s, idx) => new Promise(resolve => {
+          setTimeout(async () => {
+            await sendSingleSlot(s.slot - 1, true);
+            resolve();
+          }, idx * staggerMs);
+        })));
+      } else {
+        const entries = activeSlots.map(s => ({
+          slot: s.slot,
+          targetClientId: s.targetClientId,
+          userprofile: s.userprofile
+        }));
+        const r = await fetch("/api/totem/batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entries, staggerMs })
+        });
+        const res = await r.json();
+        uiLog("BATCH", `Inviati ${entries.length} swipe simultanei: ${JSON.stringify(res.results)}`);
+      }
+    }
+
+    function sendWampToAllSlots(val) {
+      [0, 1, 2].forEach(i => {
+        const s = getSlotData(i);
+        if (s.enabled) sendSlotWamp(i, val);
+      });
+    }
+
+    let stressTimer = null;
+    let stressRunning = false;
+
+    function stopStressTest() {
+      stressRunning = false;
+      if (stressTimer) clearTimeout(stressTimer);
+      stressTimer = null;
+      document.getElementById("btnStartStress").disabled = false;
+      document.getElementById("btnStopStress").disabled = true;
+      const st = document.getElementById("stressStatus");
+      st.textContent = "Fermato";
+      st.className = "badge badge-warn";
+      uiLog("STRESS", "Ciclo estensivo fermato.");
+    }
+
+    function startStressTest() {
+      const totalCycles = Math.max(1, Number(document.getElementById("stressCycles").value || 10));
+      const intervalSec = Math.max(2, Number(document.getElementById("stressIntervalSec").value || 15));
+      const useAcam = document.getElementById("stressUseAcam").checked;
+      const autoWamp = document.getElementById("stressAutoWamp").checked;
+
+      stressRunning = true;
+      document.getElementById("btnStartStress").disabled = true;
+      document.getElementById("btnStopStress").disabled = false;
+      const st = document.getElementById("stressStatus");
+      st.className = "badge badge-ok";
+
+      let current = 0;
+      async function runOneCycle() {
+        if (!stressRunning) return;
+        current++;
+        st.textContent = `Ciclo ${current}/${totalCycles}`;
+        uiLog("STRESS", `=== Ciclo ${current}/${totalCycles} ===`);
+        await sendAllSlotsNow(useAcam);
+        if (autoWamp && wampSession) {
+          setTimeout(() => { if (stressRunning) sendWampToAllSlots("0"); }, 1000);
+          setTimeout(() => { if (stressRunning) sendWampToAllSlots("1"); }, 4000);
+        }
+        if (current >= totalCycles) {
+          stressRunning = false;
+          document.getElementById("btnStartStress").disabled = false;
+          document.getElementById("btnStopStress").disabled = true;
+          st.textContent = `Completato (${totalCycles}/${totalCycles})`;
+          uiLog("STRESS", `Test estensivo completato (${totalCycles} cicli).`);
+          return;
+        }
+        stressTimer = setTimeout(runOneCycle, intervalSec * 1000);
+      }
+      runOneCycle();
+    }
+
+    initMultiSlots();
   </script>
 </body>
 </html>
